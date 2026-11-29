@@ -49,6 +49,11 @@ namespace AIOne {
 			const GenerateOptions& options,
 			const GenerateCallbacks& callbacks = {}
 		);
+		TextGenResult generateChat(
+			const std::vector<Message>& messages,
+			unsigned int maxTokens = 128,
+			const GenerateCallbacks& callbacks = {}
+		);
 		std::string formatChatPrompt(
 			const std::vector<Message>& messages,
 			bool addGenerationPrompt = true

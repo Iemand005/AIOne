@@ -84,6 +84,34 @@ TextGenResult ModelSession::generateWithOptions(
     return model->complete(context, effectivePrompt, options);
 }
 
+TextGenResult ModelSession::generateChat(
+    const std::vector<Message>& messages,
+    unsigned int maxTokens,
+    const GenerateCallbacks& callbacks
+) {
+    if (!model || !context)
+        throw std::runtime_error("No model loaded; call loadModel() first");
+
+    TextGenOptions options;
+    options.maxTokens = maxTokens;
+    options.onToken = callbacks.onToken;
+    options.onTokenReasoning = callbacks.onTokenReasoning;
+    options.onInputEval = callbacks.onInputEval;
+    options.onGenerationStart = callbacks.onGenerationStart;
+    options.onThinkStateChange = callbacks.onThinkStateChange;
+    options.shouldStop = callbacks.shouldStop;
+
+    std::vector<Message> fullMessages;
+
+    if (!systemPrompt.empty())
+        fullMessages.emplace_back(Role::System, systemPrompt);
+
+    for (const auto& message : messages)
+        fullMessages.push_back(message);
+
+    return model->complete(context, formatChatPrompt(fullMessages), options);
+}
+
 std::string ModelSession::formatChatPrompt(
     const std::vector<Message>& messages,
     bool addGenerationPrompt
