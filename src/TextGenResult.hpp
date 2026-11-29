@@ -9,6 +9,7 @@ struct TextGenResult
     size_t tokensGenerated;
     size_t tokensCached;
     Message output;
+    Message reasoning;
     double promptEvalMs;
     double generationMs;
     double promptTokensPerSecond;

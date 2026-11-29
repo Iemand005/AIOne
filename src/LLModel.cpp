@@ -337,6 +337,8 @@ TextGenResult LLModel::complete(
     
     size_t tokensGenerated = 0;
     std::string output;
+    std::string reasoning;
+    bool trimLeadingNewlines = false;
 
     // allowing 0 makes it be able to use cache warming like anthropic does
     if (options.maxTokens != 0) {
@@ -374,7 +376,8 @@ TextGenResult LLModel::complete(
                 isThinkTag = true;
             } else if (newTokenId == thinkEndToken) {
                 thinking = false;
-                isThinkTag = true; // Skip the think start tag when listening for reasoning.
+                trimLeadingNewlines = true;
+                isThinkTag = true;
             }
 
             if (isThinkTag && options.onThinkStateChange) options.onThinkStateChange(thinking);
@@ -394,10 +397,28 @@ TextGenResult LLModel::complete(
             onError("Failed to evaluate input tokens");
             
             std::string text(tokenBuffer, tokenSize);
-            
-            output.append(text);
-            if (options.onToken) options.onToken(text);
-            if (options.onTokenReasoning) options.onTokenReasoning(text, thinking);
+
+            if (thinking) {
+                reasoning.append(text);
+                if (options.onTokenReasoning) options.onTokenReasoning(text, true);
+            } else {
+                if (trimLeadingNewlines) {
+                    size_t start = 0;
+
+                    while (start < text.size() && (text[start] == '\n' || text[start] == '\r'))
+                        ++start;
+
+                    text = text.substr(start);
+
+                    if (!text.empty())
+                        trimLeadingNewlines = false;
+                }
+
+                if (!text.empty()) {
+                    output.append(text);
+                    if (options.onToken) options.onToken(text);
+                }
+            }
 
             // wrap token in batch for decoding
             impl->setBatch(batch, &newTokenId, 1);
@@ -428,6 +449,7 @@ TextGenResult LLModel::complete(
         /*tokensGenerated = */ tokensGenerated,
         /*tokensCached    = */ cacheMissIndex,
         /*output          = */ Message{Role::Assistant, output},
+        Message{Role::Assistant, reasoning},
         /*promptEvalMs    = */ promptEvalMs,
         /*generationMs    = */ generationMs,
         /*promptTokensPerSecond = */ promptTokensPerSecond,

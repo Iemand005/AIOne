@@ -269,6 +269,7 @@ void OpenAIProvider::complete(const std::string& model, const std::vector<Messag
 	result.tokensGenerated = 0;
 	result.tokensCached = 0;
 	result.output = output;
+	result.reasoning = Message("assistant", reasoning, parentId);
 
 	if (options.onDone) options.onDone(result);
 }
