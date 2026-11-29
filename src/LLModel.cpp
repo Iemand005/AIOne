@@ -428,7 +428,17 @@ TextGenResult LLModel::complete(
       generating = false;
       throw std::runtime_error(message);
     };
-    
+
+    uint32_t contextWindow = llama_n_ctx(impl->context.get());
+    size_t reservedTokens = std::min<size_t>(options.maxTokens > 0 ? options.maxTokens : 64, contextWindow / 2);
+    size_t maxPromptTokens = contextWindow > reservedTokens ? contextWindow - reservedTokens : contextWindow;
+
+    if (promptTokens.size() > maxPromptTokens) {
+        textContext->clear();
+        cacheMissIndex = 0;
+        promptTokens.erase(promptTokens.begin(), promptTokens.begin() + (promptTokens.size() - maxPromptTokens));
+    }
+
     bool thinking = false;
     llama_token thinkStartToken = getToken("<think>");
     llama_token thinkEndToken = getToken("</think>");
@@ -459,6 +469,12 @@ TextGenResult LLModel::complete(
     llama_sampler_chain_add(impl->sampler.get(), llama_sampler_init_temp(options.temperature));
     llama_sampler_chain_add(impl->sampler.get(), llama_sampler_init_dist(options.seed));
 
+    auto inputEvalError = [&]() {
+        return "Failed to evaluate input tokens (promptTokens=" + std::to_string(promptTokens.size()) +
+               ", cacheMissIndex=" + std::to_string(cacheMissIndex) +
+               ", contextWindow=" + std::to_string(contextWindow) + ")";
+    };
+
     uint32_t maxBatchSize = textContext->getBatchSize();
     
     // create a batch once and reuse it
@@ -486,7 +502,7 @@ TextGenResult LLModel::complete(
         if (llama_model_has_encoder(impl->model.get()))
         {
             if (llama_encode(impl->context.get(), batch))
-              onError("Failed to evaluate input tokens");
+              onError(inputEvalError());
         }
         else
         {
@@ -494,7 +510,7 @@ TextGenResult LLModel::complete(
                 break; // this is the last batch, which will be processed in the generation loop
 
             if (llama_decode(impl->context.get(), batch))
-              onError("Failed to evaluate input tokens");
+              onError(inputEvalError());
         }
 
         if(options.onInputEval) {
