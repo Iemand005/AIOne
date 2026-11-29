@@ -3,7 +3,10 @@
 #include <llama-context.h>
 #include <common/chat.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cctype>
+#include <sstream>
 
 #include "LlamaUtil.hpp"
 
@@ -12,6 +15,190 @@
 #ifdef _MSC_VER
 #define strdup _strdup
 #endif
+
+namespace {
+
+std::string lowerAscii(const std::string & value) {
+    std::string result(value);
+    for (char & c : result)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return result;
+}
+
+std::string trimAscii(const std::string & value) {
+    size_t start = 0;
+    while (start < value.size() && std::isspace(static_cast<unsigned char>(value[start]))) ++start;
+
+    size_t end = value.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(value[end - 1]))) --end;
+
+    return value.substr(start, end - start);
+}
+
+bool hasPrefix(const std::string & value, const std::string & prefix) {
+    return value.size() >= prefix.size() && value.compare(0, prefix.size(), prefix) == 0;
+}
+
+std::string stripListDecoration(const std::string & line) {
+    std::string result = trimAscii(line);
+
+    while (!result.empty()) {
+        unsigned char c = static_cast<unsigned char>(result[0]);
+        if (std::isdigit(c) || c == '-' || c == '*' || c == '>' || c == '.') {
+            result = trimAscii(result.substr(1));
+            continue;
+        }
+        break;
+    }
+
+    return result;
+}
+
+bool isPlainReasoningLine(const std::string & line) {
+    static const std::vector<std::string> prefixes = {
+        "the user", "user ", "foxyz needs", "i need", "i have", "i should", "i must",
+        "needs to", "need to", "have to", "should ", "must ", "keep ", "use ", "sprinkle ",
+        "include ", "respond", "reply", "answer", "analyze", "persona:", "traits:",
+        "language:", "formatting:", "specific constraints:", "constraint", "make sure",
+        "plan", "analysis", "check", "ensure", "avoid", "do not", "don't", "goal",
+        "task", "request", "first,", "second,", "third,", "finally,", "summary",
+        "idea", "option", "draft", "brainstorm", "candidate", "alternative",
+        "approach", "strategy", "version", "maybe", "could ", "one way",
+        "response:", "final answer:"
+    };
+
+    std::string content = lowerAscii(stripListDecoration(line));
+    for (const auto & prefix : prefixes)
+        if (hasPrefix(content, prefix)) return true;
+
+    return false;
+}
+
+void appendReasoning(std::string & reasoning, const std::string & extra) {
+    if (extra.empty()) return;
+
+    if (!reasoning.empty() && reasoning.back() != '\n') reasoning += '\n';
+    reasoning += extra;
+}
+
+void stripTaggedReasoning(const std::string & input, std::string & output, std::string & reasoning) {
+    static const std::vector<std::pair<std::string, std::string>> tags = {
+        {"<think>", "</think>"},
+        {"<reasoning>", "</reasoning>"}
+    };
+
+    std::string lower = lowerAscii(input);
+    output.clear();
+    reasoning.clear();
+
+    size_t cursor = 0;
+    while (cursor < input.size()) {
+        size_t bestStart = std::string::npos;
+        size_t bestOpenSize = 0;
+        std::string bestClose;
+
+        for (const auto & tag : tags) {
+            size_t found = lower.find(tag.first, cursor);
+            if (found != std::string::npos && found < bestStart) {
+                bestStart = found;
+                bestOpenSize = tag.first.size();
+                bestClose = tag.second;
+            }
+        }
+
+        if (bestStart == std::string::npos) {
+            output.append(input, cursor, input.size() - cursor);
+            break;
+        }
+
+        output.append(input, cursor, bestStart - cursor);
+
+        size_t contentStart = bestStart + bestOpenSize;
+        size_t end = lower.find(bestClose, contentStart);
+        if (end == std::string::npos) {
+            reasoning.append(input, contentStart, input.size() - contentStart);
+            break;
+        }
+
+        reasoning.append(input, contentStart, end - contentStart);
+        cursor = end + bestClose.size();
+        while (cursor < input.size() && (input[cursor] == '\n' || input[cursor] == '\r')) ++cursor;
+    }
+}
+
+void stripLabeledReasoningBlock(std::string & output, std::string & reasoning) {
+    static const std::vector<std::string> labels = {
+        "thinking process:", "thought process:", "reasoning:", "analysis:", "plan:", "thoughts:"
+    };
+    static const std::vector<std::string> finals = {
+        "response:", "final response:", "final answer:", "answer:"
+    };
+
+    std::string lower = lowerAscii(output);
+    size_t offset = 0;
+    while (offset < output.size() && std::isspace(static_cast<unsigned char>(output[offset]))) ++offset;
+
+    size_t labelSize = 0;
+    for (const auto & label : labels) {
+        if (lower.compare(offset, label.size(), label) == 0) {
+            labelSize = label.size();
+            break;
+        }
+    }
+
+    if (labelSize == 0) return;
+
+    size_t contentStart = offset + labelSize;
+    size_t end = std::string::npos;
+    size_t endMarkerSize = 0;
+    for (const auto & finalMarker : finals) {
+        size_t found = lower.find(finalMarker, contentStart);
+        if (found != std::string::npos && found < end) {
+            end = found;
+            endMarkerSize = finalMarker.size();
+        }
+    }
+
+    if (end == std::string::npos) {
+        appendReasoning(reasoning, trimAscii(output));
+        output.clear();
+        return;
+    }
+
+    appendReasoning(reasoning, trimAscii(output.substr(contentStart, end - contentStart)));
+
+    size_t restStart = end + endMarkerSize;
+    while (restStart < output.size() && std::isspace(static_cast<unsigned char>(output[restStart]))) ++restStart;
+    output = output.substr(restStart);
+}
+
+void stripPlainReasoningLines(std::string & output, std::string & reasoning) {
+    std::istringstream stream(output);
+    std::string line;
+    std::string finalOutput;
+    std::string leaked;
+
+    while (std::getline(stream, line)) {
+        std::string trimmed = trimAscii(line);
+        std::string content = stripListDecoration(trimmed);
+        if (content.empty()) continue;
+
+        if (isPlainReasoningLine(content)) {
+            appendReasoning(leaked, trimmed);
+            continue;
+        }
+
+        if (!finalOutput.empty() || !line.empty()) {
+            if (!finalOutput.empty()) finalOutput += '\n';
+            finalOutput += line;
+        }
+    }
+
+    output = finalOutput;
+    appendReasoning(reasoning, leaked);
+}
+
+}
 
 struct LLModel::Impl {
     llama_model_ptr model;
@@ -443,6 +630,13 @@ TextGenResult LLModel::complete(
     const double tokensPerSecond = generationMs > 0.0
         ? static_cast<double>(tokensGenerated) / (generationMs / 1000.0)
         : 0.0;
+
+    std::string leakedReasoning;
+    std::string generatedOutput = output;
+    stripTaggedReasoning(generatedOutput, output, leakedReasoning);
+    stripLabeledReasoningBlock(output, leakedReasoning);
+    stripPlainReasoningLines(output, leakedReasoning);
+    appendReasoning(reasoning, leakedReasoning);
 
     TextGenResult result = {
         /*tokensEvaluated = */ promptTokens.size(),
