@@ -55,6 +55,7 @@ typedef struct aione_generate_options {
 
 typedef struct aione_generate_result {
     char* content;
+    char* reasoning;
     unsigned long long tokens_evaluated;
     unsigned long long tokens_generated;
     unsigned long long tokens_cached;

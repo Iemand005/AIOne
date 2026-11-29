@@ -330,6 +330,7 @@ aione_generate_result aione_session_generate(
         );
 
         result.content = duplicateString(generated.output.content);
+        result.reasoning = duplicateString(generated.reasoning.content);
         result.tokens_evaluated = generated.tokensEvaluated;
         result.tokens_generated = generated.tokensGenerated;
         result.tokens_cached = generated.tokensCached;
@@ -350,7 +351,9 @@ aione_generate_result aione_session_generate(
 void aione_generate_result_free(aione_generate_result* result) {
     if (!result) return;
     std::free(result->content);
+    std::free(result->reasoning);
     result->content = nullptr;
+    result->reasoning = nullptr;
 }
 
 char* aione_format_chat_prompt_json(
