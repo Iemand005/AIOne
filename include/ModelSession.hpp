@@ -63,6 +63,7 @@ namespace AIOne {
 			Message draft
 		);
 		void setSystemPrompt(const std::string& prompt);
+		void clearContext();
 		void unloadModel();
 
 		bool isLoaded() const;

@@ -136,6 +136,13 @@ void ModelSession::setSystemPrompt(const std::string& prompt) {
     systemPrompt = prompt;
 }
 
+void ModelSession::clearContext() {
+    if (!model || !context)
+        throw std::runtime_error("No model loaded; call loadModel() first");
+
+    context->clear();
+}
+
 void ModelSession::unloadModel() {
     context.reset();
     model.reset();

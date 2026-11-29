@@ -54,6 +54,8 @@ public:
 
     bool isConnectedTo(LLModel *model);
 
+    void clear();
+
     llama_context *getContext();
 
     llama_seq_id getSeqId() ;

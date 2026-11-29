@@ -58,6 +58,12 @@ bool TextContext::isConnectedTo(LLModel *model) {
     return modelWrapper == model;
 }
 
+void TextContext::clear() {
+    throwIfFreed();
+    llama_memory_seq_rm(llama_get_memory(impl->context), impl->seqId, 0, -1);
+    impl->cache.clear();
+}
+
 void TextContext::throwIfFreed() {
     if (impl->context == nullptr)
         throw std::runtime_error("This context is freed");
