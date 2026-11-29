@@ -134,14 +134,14 @@ bool LLModel::isValid(llama_context *context)  { return context == impl->context
         return seqId;
     }
 
-std::string LLModel::chatToPrompt(std::vector<Message> messages, bool addAss ) {
+std::string LLModel::chatToPrompt(std::vector<Message> messages, bool addAss, bool enableThinking ) {
     auto commonMsgs = impl->toCommonMessages(messages);
-    return applyJinjaTemplate(impl->model.get(), commonMsgs, addAss);
+    return applyJinjaTemplate(impl->model.get(), commonMsgs, addAss, enableThinking);
 }
 
-std::string LLModel::chatToPrompt(std::vector<Message> messages, Message &draft) {
+std::string LLModel::chatToPrompt(std::vector<Message> messages, Message &draft, bool enableThinking ) {
         messages.push_back(draft);
-        auto prompt = chatToPrompt(messages, false);
+        auto prompt = chatToPrompt(messages, false, enableThinking);
         auto vocab = llama_model_get_vocab(impl->model.get());
 
         std::string eosToken = common_token_to_piece(vocab, llama_vocab_eos(vocab), true);

@@ -193,9 +193,9 @@ public:
 
     
 
-    std::string chatToPrompt(std::vector<Message> messages, bool addAss = true) ;
+    std::string chatToPrompt(std::vector<Message> messages, bool addAss = true, bool enableThinking = false) ;
 
-    std::string chatToPrompt(std::vector<Message> messages, Message &draft) ;
+    std::string chatToPrompt(std::vector<Message> messages, Message &draft, bool enableThinking = false) ;
 
     void destroy()
     {

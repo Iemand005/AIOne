@@ -63,6 +63,7 @@ namespace AIOne {
 			Message draft
 		);
 		void setSystemPrompt(const std::string& prompt);
+		void setReasoningEnabled(bool enabled);
 		void clearContext();
 		void unloadModel();
 
@@ -73,6 +74,7 @@ namespace AIOne {
 		LLModelPtr model;
 		std::shared_ptr<TextContext> context;
 		std::string systemPrompt;
+		bool reasoningEnabled = false;
 	};
 
 }
