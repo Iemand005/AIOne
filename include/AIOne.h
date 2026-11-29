@@ -74,6 +74,7 @@ AIONE_API int aione_session_load_model(
     aione_progress_callback on_progress,
     void* user_data
 );
+AIONE_API void aione_session_set_system_prompt(aione_session* session, const char* prompt);
 AIONE_API void aione_session_unload_model(aione_session* session);
 AIONE_API int aione_session_is_loaded(const aione_session* session);
 AIONE_API aione_generate_result aione_session_generate(

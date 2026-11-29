@@ -72,7 +72,16 @@ TextGenResult ModelSession::generateWithOptions(
     options.onThinkStateChange = callbacks.onThinkStateChange;
     options.shouldStop = callbacks.shouldStop;
 
-    return model->complete(context, prompt, options);
+    std::string effectivePrompt = prompt;
+
+    if (!systemPrompt.empty()) {
+        std::vector<Message> messages;
+        messages.emplace_back(Role::System, systemPrompt);
+        messages.emplace_back(Role::User, prompt);
+        effectivePrompt = formatChatPrompt(messages);
+    }
+
+    return model->complete(context, effectivePrompt, options);
 }
 
 std::string ModelSession::formatChatPrompt(
@@ -93,6 +102,10 @@ std::string ModelSession::formatChatDraftPrompt(
         throw std::runtime_error("No model loaded; call loadModel() first");
 
     return model->chatToPrompt(messages, draft);
+}
+
+void ModelSession::setSystemPrompt(const std::string& prompt) {
+    systemPrompt = prompt;
 }
 
 void ModelSession::unloadModel() {

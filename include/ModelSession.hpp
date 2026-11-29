@@ -57,6 +57,7 @@ namespace AIOne {
 			const std::vector<Message>& messages,
 			Message draft
 		);
+		void setSystemPrompt(const std::string& prompt);
 		void unloadModel();
 
 		bool isLoaded() const;
@@ -65,6 +66,7 @@ namespace AIOne {
 		ModelFactory factory;
 		LLModelPtr model;
 		std::shared_ptr<TextContext> context;
+		std::string systemPrompt;
 	};
 
 }

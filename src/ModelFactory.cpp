@@ -30,7 +30,6 @@ void ModelFactory::initCommon() {
     if (initializedCommon) return;
 #ifndef AIONE_VERBOSE
     common_log_set_verbosity_thold(LOG_LEVEL_OUTPUT);
-    mtmd_helper_log_set(llamaLogger, nullptr);
 #endif
     common_init();
     initializedCommon = true;

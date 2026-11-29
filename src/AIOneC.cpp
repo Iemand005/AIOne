@@ -287,6 +287,11 @@ int aione_session_load_model(
     return 0;
 }
 
+void aione_session_set_system_prompt(aione_session* session, const char* prompt) {
+    if (!session) return;
+    session->session.setSystemPrompt(prompt ? prompt : "");
+}
+
 void aione_session_unload_model(aione_session* session) {
     if (!session) return;
 
