@@ -119,7 +119,7 @@ std::string ModelSession::formatChatPrompt(
     if (!model)
         throw std::runtime_error("No model loaded; call loadModel() first");
 
-    return model->chatToPrompt(messages, addGenerationPrompt);
+    return model->chatToPrompt(messages, addGenerationPrompt, reasoningEnabled);
 }
 
 std::string ModelSession::formatChatDraftPrompt(
@@ -129,11 +129,15 @@ std::string ModelSession::formatChatDraftPrompt(
     if (!model)
         throw std::runtime_error("No model loaded; call loadModel() first");
 
-    return model->chatToPrompt(messages, draft);
+    return model->chatToPrompt(messages, draft, reasoningEnabled);
 }
 
 void ModelSession::setSystemPrompt(const std::string& prompt) {
     systemPrompt = prompt;
+}
+
+void ModelSession::setReasoningEnabled(bool enabled) {
+    reasoningEnabled = enabled;
 }
 
 void ModelSession::clearContext() {
