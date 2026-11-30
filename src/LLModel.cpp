@@ -387,7 +387,7 @@ bool LLModel::resetWithOptions(const TextContextOptions &options) {
     // llama context does not match the new llama context
     llama_context_params contextParams = llama_context_default_params();
     contextParams.n_ctx = options.contextLength;
-    contextParams.n_batch = options.evalBatchSize;
+    contextParams.n_batch = std::min<uint32_t>(options.evalBatchSize, 256);
     contextParams.n_threads = options.threadCount;
 
     llama_context *context = llama_init_from_model(impl->model.get(), contextParams);
@@ -439,6 +439,7 @@ TextGenResult LLModel::complete(
         promptTokens.erase(promptTokens.begin(), promptTokens.begin() + (promptTokens.size() - maxPromptTokens));
     }
 
+    std::vector<llama_token> fullPromptTokens = promptTokens;
     bool thinking = false;
     llama_token thinkStartToken = getToken("<think>");
     llama_token thinkEndToken = getToken("</think>");
@@ -475,48 +476,58 @@ TextGenResult LLModel::complete(
                ", contextWindow=" + std::to_string(contextWindow) + ")";
     };
 
-    uint32_t maxBatchSize = textContext->getBatchSize();
+    uint32_t maxBatchSize = std::min<uint32_t>(textContext->getBatchSize(), 256);
     
     // create a batch once and reuse it
     llama_batch batch = {}; // init pointers with nullptr (see llama_batch_get_one), the `{}` is required
     impl->initBatch(batch, maxBatchSize, textContext->getSeqId());
 
     auto promptEvalStart = std::chrono::steady_clock::now();
+    int evalResult = 0;
 
-    if (options.onInputEval) options.onInputEval(0.0f, 0, promptTokens.size());
+    auto evaluateInputTokens = [&](std::vector<llama_token> & tokens, uint32_t batchSize) -> bool {
+        if (options.onInputEval) options.onInputEval(0.0f, 0, tokens.size());
 
-    for (size_t i = 0; i < promptTokens.size(); i += maxBatchSize)
+        for (size_t i = 0; i < tokens.size(); i += batchSize)
+        {
+            size_t remainingTokens = tokens.size() - i;
+            size_t currentBatchSize = std::min(remainingTokens, (size_t)batchSize);
+            impl->setBatch(batch, tokens, i, currentBatchSize);
+
+            if (llama_model_has_encoder(impl->model.get()))
+            {
+                evalResult = llama_encode(impl->context.get(), batch);
+                if (evalResult) return false;
+            }
+            else
+            {
+                if (remainingTokens <= batchSize)
+                    break;
+
+                evalResult = llama_decode(impl->context.get(), batch);
+                if (evalResult) return false;
+            }
+
+            if (options.onInputEval) {
+                size_t step = i + currentBatchSize;
+                options.onInputEval((float)step / tokens.size(), step, tokens.size());
+            }
+        }
+
+        return true;
+    };
+
+    if (!evaluateInputTokens(promptTokens, maxBatchSize))
     {
-        size_t remainingTokens = promptTokens.size() - i;
+        textContext->clear();
+        promptTokens = fullPromptTokens;
+        cacheMissIndex = 0;
+        maxBatchSize = std::min<uint32_t>(maxBatchSize, 64);
 
-        // set tokens in batch (size of remaining prompt tokens, max `maxBatchSize` length)
-        size_t batchSize = std::min(remainingTokens, (size_t)maxBatchSize);
-        impl->setBatch(batch, promptTokens, i, batchSize);
+        if (!evaluateInputTokens(promptTokens, maxBatchSize))
+            onError(inputEvalError() + " (evalResult=" + std::to_string(evalResult) + ")");
 
-        // if the model has an encoder, process input using encoder
-        // in that case, the decoder is used on the "decoder start token" after this loop
-        // this seems to be for T5?
-        //
-        // if the model does not have an encoder, the decoder will be used
-        // in that case, the last batch will not be decoded, because that'll be done after this loop
-        if (llama_model_has_encoder(impl->model.get()))
-        {
-            if (llama_encode(impl->context.get(), batch))
-              onError(inputEvalError());
-        }
-        else
-        {
-            if (remainingTokens <= maxBatchSize)
-                break; // this is the last batch, which will be processed in the generation loop
-
-            if (llama_decode(impl->context.get(), batch))
-              onError(inputEvalError());
-        }
-
-        if(options.onInputEval) {
-            int step = i + batchSize;
-            options.onInputEval((float)step / promptTokens.size(), step, promptTokens.size());
-        }
+        textContext->addCache(promptTokens, promptTokens.size());
     }
 
     if (llama_model_has_encoder(impl->model.get()))
@@ -536,98 +547,134 @@ TextGenResult LLModel::complete(
     if (options.onGenerationStart) options.onGenerationStart();
 
     auto generationStart = std::chrono::steady_clock::now();
-    bool firstGenerationDecode = true;
-    
     size_t tokensGenerated = 0;
     std::string output;
     std::string reasoning;
     bool trimLeadingNewlines = false;
+    int generationDecodeResult = 0;
 
     // allowing 0 makes it be able to use cache warming like anthropic does
     if (options.maxTokens != 0) {
-        // generation loop
-        size_t pos = 0;
-        size_t maxAdditionalTokens = options.maxTokens > 0 ? options.maxTokens : 10485760;
-        size_t maxPos = promptTokens.size() + maxAdditionalTokens;
-        output.reserve(156); // why 156? I dunno, it's yummi :3 yumymmymymyyyyyyyyy
-
-        while (pos + batch.n_tokens < maxPos &&
-               !(options.shouldStop && options.shouldStop()))
+        for (int generationAttempt = 0; generationAttempt < 2; ++generationAttempt)
         {
-            bool isThinkTag = false;
+            if (generationAttempt > 0)
+            {
+                textContext->clear();
+                promptTokens = fullPromptTokens;
+                cacheMissIndex = 0;
+                maxBatchSize = std::min<uint32_t>(maxBatchSize, 64);
 
-            // decode last batch (either input or the newly generated token)
-            if (llama_decode(impl->context.get(), batch)) // TODO if it fails, it fucks up the context :<
-            onError("Failed to evaluate input tokens");
+                if (!evaluateInputTokens(promptTokens, maxBatchSize))
+                    onError(inputEvalError() + " (evalResult=" + std::to_string(evalResult) + ")");
 
-            if (firstGenerationDecode) {
-                generationStart = std::chrono::steady_clock::now();
-                firstGenerationDecode = false;
+                textContext->addCache(promptTokens, promptTokens.size());
+
+                if (llama_model_has_encoder(impl->model.get()))
+                {
+                    llama_token startTokenId = llama_model_decoder_start_token(impl->model.get());
+                    if (startTokenId == LLAMA_TOKEN_NULL)
+                        startTokenId = llama_vocab_bos(impl->vocab);
+
+                    impl->setBatch(batch, &startTokenId, 1);
+                }
+
+                if (options.onInputEval) options.onInputEval(1.0f, promptTokens.size(), promptTokens.size());
             }
 
-            pos += batch.n_tokens;
+            output.clear();
+            reasoning.clear();
+            trimLeadingNewlines = false;
+            thinking = false;
+            tokensGenerated = 0;
+            generationDecodeResult = 0;
+            bool firstGenerationDecode = true;
+            bool generationFailed = false;
 
-            // generate a new token
-            llama_token newTokenId = llama_sampler_sample(impl->sampler.get(), impl->context.get(), -1);
+            size_t pos = 0;
+            size_t maxAdditionalTokens = options.maxTokens > 0 ? options.maxTokens : 10485760;
+            size_t maxPos = promptTokens.size() + maxAdditionalTokens;
+            output.reserve(156); // why 156? I dunno, it's yummi :3 yumymmymymyyyyyyyyy
 
-            // if "end of generation" token emitted, stop generation
-            if (llama_vocab_is_eog(impl->vocab, newTokenId))
-                break;
+            while (pos + batch.n_tokens < maxPos &&
+                   !(options.shouldStop && options.shouldStop()))
+            {
+                bool isThinkTag = false;
 
-            if (newTokenId == thinkStartToken) {
-                thinking = true;
-                isThinkTag = true;
-            } else if (newTokenId == thinkEndToken) {
-                thinking = false;
-                trimLeadingNewlines = true;
-                isThinkTag = true;
-            }
+                generationDecodeResult = llama_decode(impl->context.get(), batch);
+                if (generationDecodeResult) {
+                    generationFailed = true;
+                    break;
+                }
 
-            if (isThinkTag && options.onThinkStateChange) options.onThinkStateChange(thinking);
+                if (firstGenerationDecode) {
+                    generationStart = std::chrono::steady_clock::now();
+                    firstGenerationDecode = false;
+                }
 
-            if (isThinkTag) {
-                // wrap token in batch for decoding
+                pos += batch.n_tokens;
+
+                llama_token newTokenId = llama_sampler_sample(impl->sampler.get(), impl->context.get(), -1);
+
+                if (llama_vocab_is_eog(impl->vocab, newTokenId))
+                    break;
+
+                if (newTokenId == thinkStartToken) {
+                    thinking = true;
+                    isThinkTag = true;
+                } else if (newTokenId == thinkEndToken) {
+                    thinking = false;
+                    trimLeadingNewlines = true;
+                    isThinkTag = true;
+                }
+
+                if (isThinkTag && options.onThinkStateChange) options.onThinkStateChange(thinking);
+
+                if (isThinkTag) {
+                    impl->setBatch(batch, &newTokenId, 1);
+                    tokensGenerated++;
+                    continue;
+                }
+
+                char tokenBuffer[128];
+                bool outputSpecial = false;
+                int tokenSize = llama_token_to_piece(impl->vocab, newTokenId, tokenBuffer, sizeof(tokenBuffer), 0, outputSpecial);
+                if (tokenSize < 0)
+                onError("Failed to evaluate input tokens");
+                
+                std::string text(tokenBuffer, tokenSize);
+
+                if (thinking) {
+                    reasoning.append(text);
+                    if (options.onTokenReasoning) options.onTokenReasoning(text, true);
+                } else {
+                    if (trimLeadingNewlines) {
+                        size_t start = 0;
+
+                        while (start < text.size() && (text[start] == '\n' || text[start] == '\r'))
+                            ++start;
+
+                        text = text.substr(start);
+
+                        if (!text.empty())
+                            trimLeadingNewlines = false;
+                    }
+
+                    if (!text.empty()) {
+                        output.append(text);
+                        if (options.onToken) options.onToken(text);
+                    }
+                }
+
                 impl->setBatch(batch, &newTokenId, 1);
+
                 tokensGenerated++;
-                continue;
             }
 
-            // convert token to text
-            char tokenBuffer[128];
-            bool outputSpecial = false;
-            int tokenSize = llama_token_to_piece(impl->vocab, newTokenId, tokenBuffer, sizeof(tokenBuffer), 0, outputSpecial);
-            if (tokenSize < 0)
-            onError("Failed to evaluate input tokens");
-            
-            std::string text(tokenBuffer, tokenSize);
-
-            if (thinking) {
-                reasoning.append(text);
-                if (options.onTokenReasoning) options.onTokenReasoning(text, true);
-            } else {
-                if (trimLeadingNewlines) {
-                    size_t start = 0;
-
-                    while (start < text.size() && (text[start] == '\n' || text[start] == '\r'))
-                        ++start;
-
-                    text = text.substr(start);
-
-                    if (!text.empty())
-                        trimLeadingNewlines = false;
-                }
-
-                if (!text.empty()) {
-                    output.append(text);
-                    if (options.onToken) options.onToken(text);
-                }
-            }
-
-            // wrap token in batch for decoding
-            impl->setBatch(batch, &newTokenId, 1);
-
-            tokensGenerated++;
+            if (!generationFailed) break;
         }
+
+        if (generationDecodeResult)
+            onError("Failed to evaluate input tokens (generationDecodeResult=" + std::to_string(generationDecodeResult) + ")");
     }
 
 
