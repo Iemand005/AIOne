@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -17,6 +18,7 @@ namespace AIOne {
 	struct LoadOptions {
 		bool noHost = false;
 		uint32_t contextLength = 4096;
+		int32_t gpuLayers = -1;
 	};
 
 	struct GenerateCallbacks {
@@ -68,6 +70,11 @@ namespace AIOne {
 		void unloadModel();
 
 		bool isLoaded() const;
+
+		// Returns a human-readable description of the compute device that will
+		// be used for offloading (e.g. "NVIDIA GeForce RTX 4060 (8.0 GiB VRAM)").
+		// Enumerates real Vulkan devices; falls back to a CPU description.
+		std::string getGPUDeviceName() const;
 
 	private:
 		ModelFactory factory;

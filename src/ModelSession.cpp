@@ -1,6 +1,49 @@
 #include "ModelSession.hpp"
 
+#include <cstdio>
+#include <cstdlib>
+
+#include <ggml-backend.h>
+
 namespace AIOne {
+
+std::string ModelSession::getGPUDeviceName() const {
+    try {
+        // Mirror Model::selectDevice(): prefer the discrete GPU, then the
+        // integrated GPU, then an accelerator. This is the exact device the
+        // model actually offloads to, so the reported name is truthful.
+        ggml_backend_dev_t device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
+        if (!device) device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU);
+        if (!device) device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_ACCEL);
+        if (!device) {
+            return "CPU only (no GPU backend loaded)";
+        }
+
+        const char* description = ggml_backend_dev_description(device);
+        if (!description || !*description) {
+            description = ggml_backend_dev_name(device);
+        }
+
+        size_t freeMem = 0;
+        size_t totalMem = 0;
+        ggml_backend_dev_memory(device, &freeMem, &totalMem);
+
+        char result[512];
+        if (totalMem > 0) {
+            const double freeGib = static_cast<double>(freeMem) / (1024.0 * 1024.0 * 1024.0);
+            const double totalGib = static_cast<double>(totalMem) / (1024.0 * 1024.0 * 1024.0);
+            std::snprintf(result, sizeof(result), "%s (%.1f GiB free / %.1f GiB total)",
+                          description ? description : "GPU", freeGib, totalGib);
+        } else {
+            std::snprintf(result, sizeof(result), "%s", description ? description : "GPU");
+        }
+        return result;
+    } catch (const std::exception& e) {
+        return std::string("GPU device query failed: ") + e.what();
+    } catch (...) {
+        return "GPU device query failed (unknown error)";
+    }
+}
 
 bool ModelSession::loadModel(const std::string& path, const ProgressCallback& onProgress) {
     return loadModelWithOptions(path, {}, onProgress);
@@ -22,11 +65,25 @@ bool ModelSession::loadModelWithOptions(
 
         LLModelOptions options;
         options.device = PreferredDevice::DGPU;
-        options.offloadLayers = -1;
+        options.offloadLayers = loadOptions.gpuLayers;
         options.useMmap = false;
         options.noHost = loadOptions.noHost;
         options.contextLength = loadOptions.contextLength;
         options.onProgress = onProgress;
+
+        // Allow tuning GPU offload without a rebuild. A 12B model at full
+        // offload needs more than 8 GiB of VRAM, so lower this to fit.
+        if (const char* env = std::getenv("AIONE_GPU_LAYERS")) {
+            options.offloadLayers = static_cast<int32_t>(std::strtol(env, nullptr, 10));
+        }
+        if (const char* env = std::getenv("AIONE_CONTEXT_LENGTH")) {
+            const long value = std::strtol(env, nullptr, 10);
+            if (value > 0) options.contextLength = static_cast<uint32_t>(value);
+        }
+
+        std::printf("GPU offload layers: %d, context length: %u\n",
+                    options.offloadLayers, options.contextLength);
+        std::fflush(stdout);
 
         model = factory.loadLLM(path, options);
         context = model->createContext();

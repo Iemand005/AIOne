@@ -34,14 +34,10 @@ void ModelFactory::initCommon() {
     if (initializedCommon) return;
 #ifndef AIONE_VERBOSE
     common_log_set_verbosity_thold(LOG_LEVEL_OUTPUT);
-<<<<<<< HEAD
-#endif
-=======
 #ifdef AIONE_ENABLE_TTS
     mtmd_helper_log_set(llamaLogger, nullptr);
 #endif // AIONE_ENABLE_TTS
 #endif // AIONE_VERBOSE
->>>>>>> dfd428f1f6184bb79bb3ce26aef49cf2b8ae5d05
     common_init();
     initializedCommon = true;
 }
